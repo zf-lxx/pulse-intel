@@ -1,0 +1,276 @@
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::error::{Error, Result};
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// 实际加载的配置文件路径；内置默认时为 None。不写入 toml。
+    #[serde(skip)]
+    pub loaded_from: Option<PathBuf>,
+    pub db_path: PathBuf,
+    pub concurrency: usize,
+    pub timeout_secs: u64,
+    pub connect_timeout_secs: u64,
+    pub retries: u32,
+    pub max_body_bytes: usize,
+    pub user_agent: String,
+    pub timezone: String,
+    pub plugin_dir: Option<PathBuf>,
+    pub enabled_sources: Vec<String>,
+    pub disabled_sources: Vec<String>,
+    pub yahoo: YahooConfig,
+    pub newsapi: OptionalApiConfig,
+    pub finnhub: FinnhubConfig,
+    pub archive: ArchiveConfig,
+    pub server: ServerConfig,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct YahooConfig {
+    pub tickers: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct OptionalApiConfig {
+    pub enabled: bool,
+    pub query: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct FinnhubConfig {
+    pub enabled: bool,
+    pub category: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct ArchiveConfig {
+    /// 归档目录；空则使用数据库同级的 `archives/`。
+    pub dir: Option<PathBuf>,
+    /// 热库保留的日历天数（亚洲/上海）。
+    pub keep_days: u32,
+    /// ingest / watch 结束后如有可归档数据则自动归档。
+    pub auto: bool,
+    /// 无明确时间窗时，默认只搜最近这么多周的归档（热库始终搜）。`--all-archives` 可全量。
+    pub search_weeks: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct ServerConfig {
+    /// 如 127.0.0.1:8787
+    pub bind: String,
+    /// 可选查询令牌。不要把真实密钥写进仓库，优先用环境变量 PULSE_INTEL_TOKEN。
+    pub token: Option<String>,
+}
+
+impl Default for YahooConfig {
+    fn default() -> Self {
+        Self {
+            tickers: vec![
+                "CL=F".into(),
+                "BZ=F".into(),
+                "GC=F".into(),
+                "NQ=F".into(),
+                "^IXIC".into(),
+                "^SOX".into(),
+                "^TNX".into(),
+                "LITE".into(),
+            ],
+        }
+    }
+}
+
+impl Default for OptionalApiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            query: "oil OR gold OR semiconductor OR Nasdaq OR Treasury".into(),
+        }
+    }
+}
+
+impl Default for FinnhubConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            category: "general".into(),
+        }
+    }
+}
+
+impl Default for ArchiveConfig {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            keep_days: 7,
+            auto: true,
+            search_weeks: 12,
+        }
+    }
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:8787".into(),
+            token: None,
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            db_path: PathBuf::from("pulse.db"),
+            concurrency: 12,
+            loaded_from: None,
+            timeout_secs: 20,
+            connect_timeout_secs: 10,
+            retries: 2,
+            max_body_bytes: 1_500_000,
+            user_agent: "PulseIntel/0.1 (info-collector; +https://local/pulse-intel)".into(),
+            timezone: "Asia/Shanghai".into(),
+            plugin_dir: Some(PathBuf::from("plugins")),
+            enabled_sources: Vec::new(),
+            disabled_sources: vec!["edgar_8k".into()],
+            yahoo: YahooConfig::default(),
+            newsapi: OptionalApiConfig::default(),
+            finnhub: FinnhubConfig::default(),
+            archive: ArchiveConfig::default(),
+            server: ServerConfig::default(),
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: Option<&Path>) -> Result<Self> {
+        if let Some(p) = path {
+            let text = std::fs::read_to_string(p)
+                .map_err(|e| Error::Config(format!("无法读取配置 {}: {e}", p.display())))?;
+            let mut cfg: Config = toml::from_str(&text)?;
+            cfg.loaded_from = Some(p.to_path_buf());
+            return Ok(cfg.validated()?);
+        }
+        for candidate in ["pulse.toml", "pulse-intel.toml"] {
+            let p = Path::new(candidate);
+            if p.exists() {
+                let text = std::fs::read_to_string(p)?;
+                let mut cfg: Config = toml::from_str(&text)?;
+                cfg.loaded_from = Some(p.to_path_buf());
+                return Ok(cfg.validated()?);
+            }
+        }
+        Ok(Config::default())
+    }
+
+    fn validated(mut self) -> Result<Self> {
+        if self.concurrency == 0 {
+            return Err(Error::Config("concurrency 必须大于 0".into()));
+        }
+        if self.timeout_secs == 0 {
+            return Err(Error::Config("timeout_secs 必须大于 0".into()));
+        }
+        if self.max_body_bytes < 16_384 {
+            return Err(Error::Config("max_body_bytes 过小".into()));
+        }
+        if self.user_agent.trim().is_empty() {
+            self.user_agent = Config::default().user_agent;
+        }
+        Ok(self)
+    }
+
+    pub fn is_source_enabled(&self, id: &str, default_on: bool, requires_key: bool, key_present: bool) -> bool {
+        if requires_key && !key_present {
+            return false;
+        }
+        if !self.enabled_sources.is_empty() {
+            return self.enabled_sources.iter().any(|s| s == id);
+        }
+        if self.disabled_sources.iter().any(|s| s == id) {
+            return false;
+        }
+        default_on
+    }
+
+    /// 归档目录：显式配置优先，否则与数据库同级的 `archives/`。
+    pub fn archive_dir(&self) -> PathBuf {
+        if let Some(d) = &self.archive.dir {
+            if !d.as_os_str().is_empty() {
+                return d.clone();
+            }
+        }
+        match self.db_path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.join("archives"),
+            _ => PathBuf::from("archives"),
+        }
+    }
+
+    pub fn resolve_bind(&self, bind: Option<&str>, host: Option<&str>, port: Option<u16>) -> String {
+        if let Some(b) = bind.map(str::trim).filter(|s| !s.is_empty()) {
+            return b.to_string();
+        }
+        let default = if self.server.bind.trim().is_empty() {
+            "127.0.0.1:8787"
+        } else {
+            self.server.bind.trim()
+        };
+        match (host, port) {
+            (None, None) => default.to_string(),
+            (Some(h), None) => {
+                let p = default.rsplit_once(':').map(|(_, p)| p).unwrap_or("8787");
+                format!("{h}:{p}")
+            }
+            (None, Some(p)) => {
+                let h = default.rsplit_once(':').map(|(h, _)| h).unwrap_or("127.0.0.1");
+                format!("{h}:{p}")
+            }
+            (Some(h), Some(p)) => format!("{h}:{p}"),
+        }
+    }
+
+    /// CLI --token > 环境变量 PULSE_INTEL_TOKEN > 配置 server.token。
+    pub fn resolve_token(&self, cli: Option<&str>) -> Option<String> {
+        cli.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                std::env::var("PULSE_INTEL_TOKEN")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                self.server
+                    .token
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_is_valid() {
+        Config::default().validated().unwrap();
+    }
+
+    #[test]
+    fn enabled_list_overrides() {
+        let mut c = Config::default();
+        c.enabled_sources = vec!["oilprice".into()];
+        assert!(c.is_source_enabled("oilprice", true, false, false));
+        assert!(!c.is_source_enabled("bbc_top", true, false, false));
+    }
+}

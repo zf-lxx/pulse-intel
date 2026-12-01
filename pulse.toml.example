@@ -1,0 +1,62 @@
+# pulse-intel 示例配置。复制为 pulse.toml 后按需修改。
+# 需要密钥的源不要把密钥写进本文件，改用环境变量。
+
+db_path = "pulse.db"
+# 全局同时进行中的 HTTP 请求上限
+concurrency = 12
+timeout_secs = 20
+connect_timeout_secs = 10
+retries = 2
+max_body_bytes = 1500000
+user_agent = "PulseIntel/0.1 (info-collector; +https://local/pulse-intel)"
+timezone = "Asia/Shanghai"
+# 文本插件目录（TOML/JSON）
+plugin_dir = "plugins"
+
+# 若填写，则只采集这些源（源 id 见 `pulse-intel sources`）
+# enabled_sources = ["bbc_business", "oilprice", "gnews_oil"]
+
+# 默认启用几乎全部已核对源；在此关闭不想用的
+disabled_sources = [
+  # 8-K 很吵，默认关掉；需要公告时去掉这一行
+  "edgar_8k",
+]
+
+[yahoo]
+tickers = [
+  "CL=F",   # WTI
+  "BZ=F",   # Brent
+  "GC=F",   # Gold
+  "SI=F",   # Silver
+  "NQ=F",   # Nasdaq 100 futures
+  "^IXIC",  # Nasdaq composite
+  "^SOX",   # Philadelphia semiconductor
+  "^TNX",   # US 10Y yield
+  "^IRX",   # US 13-week yield
+  "TLT",
+  "LITE",   # Lumentum
+]
+
+# 可选。设置 NEWSAPI_KEY 并改为 enabled = true
+[newsapi]
+enabled = false
+query = "oil OR gold OR semiconductor OR Nasdaq OR Treasury"
+
+# 可选。设置 FINNHUB_API_KEY 并改为 enabled = true
+[finnhub]
+enabled = false
+category = "general"
+
+# 周归档：超出保留窗口的旧数据压到本地，查询时仍可按周读回（不是删除）。
+[archive]
+# 省略则使用与数据库同级的 archives/
+# dir = "archives"
+keep_days = 7
+auto = true
+# 未指定 since/until 时，默认只搜最近这么多周的归档（热库始终搜）
+search_weeks = 12
+
+# 只读查询服务（pulse-intel serve）
+[server]
+bind = "127.0.0.1:8787"
+# token 请用环境变量 PULSE_INTEL_TOKEN 或命令行 --token，不要把密钥写进本文件或仓库

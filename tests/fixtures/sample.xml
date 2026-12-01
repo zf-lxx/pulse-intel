@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Sample Energy Feed</title>
+    <link>https://example.com/</link>
+    <description>Test</description>
+    <item>
+      <title>WTI crude oil jumps after inventory draw</title>
+      <link>https://example.com/oil-1?utm_source=rss</link>
+      <pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate>
+      <description>&lt;p&gt;West Texas Intermediate rose 3% as crude inventories fell.&lt;/p&gt;</description>
+    </item>
+    <item>
+      <title>金价回落，美债收益率走高</title>
+      <link>https://example.com/gold-1</link>
+      <pubDate>Tue, 01 Dec 2026 09:30:00 GMT</pubDate>
+      <description>现货黄金下跌，因美国十年期国债收益率上行。</description>
+    </item>
+    <item>
+      <title></title>
+      <link>https://example.com/empty</link>
+    </item>
+  </channel>
+</rss>

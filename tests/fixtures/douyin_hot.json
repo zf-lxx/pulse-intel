@@ -1,0 +1,29 @@
+{
+  "status_code": 0,
+  "data": {
+    "active_time": "2026-12-02 00:11:30",
+    "word_list": [
+      {
+        "word": "油价上涨",
+        "hot_value": 8821000,
+        "position": 1,
+        "group_id": "7123456789012345678",
+        "sentence_id": "901",
+        "event_time": 1796141490
+      },
+      {
+        "word": "黄金波动",
+        "hot_value": 5500000,
+        "position": 2,
+        "group_id": 0,
+        "sentence_id": "902",
+        "event_time": 1796141490
+      },
+      {
+        "word": "无时间条目",
+        "hot_value": 1000,
+        "position": 3
+      }
+    ]
+  }
+}

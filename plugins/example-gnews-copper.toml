@@ -1,0 +1,16 @@
+# 示例插件：把本文件放进 plugin_dir（默认 plugins/）即可增加渠道，无需改代码或重新编译。
+# 同 id 时插件覆盖内置源。校验失败会被跳过并打印错误，不会让程序退出。
+#
+# 热加载：
+#   pulse-intel sources reload
+#   或在 `pulse-intel watch` 下修改本目录后，下一轮采集会使用新清单。
+
+id = "gnews_copper"
+name = "铜价（Google News）"
+type = "google_news"
+query = "copper price OR 铜价 when:1d"
+category = "energy"
+language = "zh"
+enabled = true
+timezone = "Asia/Shanghai"
+notes = "示例插件。type=google_news 会把 query 编成公开 RSS；无时区时间按 Asia/Shanghai 解释。"

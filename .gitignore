@@ -1,0 +1,16 @@
+/target
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+pulse.toml
+.env
+.idea
+.vscode
+archives/
+*.jsonl.zst
+
+# 本地研究笔记与数据目录
+research/
+data/
+*.log

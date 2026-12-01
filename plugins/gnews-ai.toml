@@ -1,0 +1,25 @@
+# 更宽的 AI / 大模型专题，避免只盯 DeepSeek 漏掉相关报道。
+
+[[plugin]]
+id = "gnews_ai"
+name = "AI 大模型（Google News）"
+type = "google_news"
+query = "\"large language model\" OR LLM OR ChatGPT OR OpenAI OR Claude OR Gemini when:1d"
+category = "markets"
+language = "en"
+enabled = true
+timezone = "Asia/Shanghai"
+tags = ["tech"]
+notes = "AI / 大模型专题（英文检索）"
+
+[[plugin]]
+id = "gnews_ai_zh"
+name = "AI 大模型中文（Google News）"
+type = "google_news"
+query = "大模型 OR 生成式AI OR 人工智能模型 OR ChatGPT when:1d"
+category = "chinese"
+language = "zh"
+enabled = true
+timezone = "Asia/Shanghai"
+tags = ["tech"]
+notes = "AI / 大模型专题（中文检索）"

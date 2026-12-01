@@ -1,0 +1,25 @@
+# DeepSeek / 深度求索专题，中英各一条 Google News 公开 RSS。
+
+[[plugin]]
+id = "gnews_deepseek"
+name = "DeepSeek（Google News）"
+type = "google_news"
+query = "DeepSeek OR 深度求索 when:1d"
+category = "markets"
+language = "en"
+enabled = true
+timezone = "Asia/Shanghai"
+tags = ["tech"]
+notes = "DeepSeek 专题（英文检索）"
+
+[[plugin]]
+id = "gnews_deepseek_zh"
+name = "DeepSeek 中文（Google News）"
+type = "google_news"
+query = "DeepSeek OR 深度求索 OR 昇腾 when:1d"
+category = "chinese"
+language = "zh"
+enabled = true
+timezone = "Asia/Shanghai"
+tags = ["tech"]
+notes = "DeepSeek 专题（中文检索）"
