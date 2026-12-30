@@ -17,6 +17,8 @@ pub struct Config {
     pub retries: u32,
     pub max_body_bytes: usize,
     pub user_agent: String,
+    /// 前置代理前缀：所有 HTTP 请求改走 `{prefix}{原始URL}` 形式的中转网关。
+    pub proxy_prefix: Option<String>,
     pub timezone: String,
     pub plugin_dir: Option<PathBuf>,
     pub enabled_sources: Vec<String>,
@@ -26,6 +28,8 @@ pub struct Config {
     pub finnhub: FinnhubConfig,
     pub archive: ArchiveConfig,
     pub server: ServerConfig,
+    pub llm: LlmConfig,
+    pub fulltext: FulltextConfig,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -59,6 +63,97 @@ pub struct ArchiveConfig {
     pub auto: bool,
     /// 无明确时间窗时，默认只搜最近这么多周的归档（热库始终搜）。`--all-archives` 可全量。
     pub search_weeks: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct LlmConfig {
+    /// 是否启用模型增强（enrich 子命令）；默认关闭，不影响采集。
+    pub enabled: bool,
+    /// OpenAI 兼容接口基址，如 http://127.0.0.1:8000/v1；拼接 /chat/completions。
+    pub base_url: String,
+    /// 模型名，如 deepseek-v4-flash。
+    pub model: String,
+    /// 保存密钥的环境变量名（不要把密钥写进仓库）。
+    pub api_key_env: String,
+    /// 每次请求包含的条目数。
+    pub batch_size: usize,
+    /// 同时进行的模型请求数。
+    pub concurrency: usize,
+    pub timeout_secs: u64,
+    /// 每条标题+摘要送入模型的最大字符数。
+    pub max_input_chars: usize,
+    /// 模型生成摘要的最大字数（提示词约束）。
+    pub max_summary_chars: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct FulltextConfig {
+    /// 无头浏览器可执行文件（blood-browser）；配置后所有来源都可用它抓正文。
+    pub browser_bin: Option<PathBuf>,
+    /// 单篇抓取超时（秒）。
+    pub browser_timeout_secs: u64,
+    /// 同时抓取的浏览器进程数。
+    pub browser_concurrency: usize,
+}
+
+impl Default for FulltextConfig {
+    fn default() -> Self {
+        Self {
+            browser_bin: None,
+            browser_timeout_secs: 30,
+            browser_concurrency: 3,
+        }
+    }
+}
+
+impl Default for LlmConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: "http://127.0.0.1:8000/v1".into(),
+            model: String::new(),
+            api_key_env: "PULSE_LLM_API_KEY".into(),
+            batch_size: 20,
+            concurrency: 2,
+            timeout_secs: 60,
+            max_input_chars: 800,
+            max_summary_chars: 80,
+        }
+    }
+}
+
+impl LlmConfig {
+    /// 环境变量优先，便于临时覆盖而不改配置文件。
+    pub fn resolved_base_url(&self) -> String {
+        std::env::var("PULSE_LLM_BASE_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.base_url.trim().trim_end_matches('/').to_string())
+    }
+
+    pub fn resolved_model(&self) -> String {
+        std::env::var("PULSE_LLM_MODEL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.model.trim().to_string())
+    }
+
+    pub fn resolved_api_key(&self) -> Option<String> {
+        std::env::var(&self.api_key_env)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("PULSE_LLM_API_KEY")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -136,6 +231,7 @@ impl Default for Config {
             retries: 2,
             max_body_bytes: 1_500_000,
             user_agent: "PulseIntel/0.1 (info-collector; +https://local/pulse-intel)".into(),
+            proxy_prefix: None,
             timezone: "Asia/Shanghai".into(),
             plugin_dir: Some(PathBuf::from("plugins")),
             enabled_sources: Vec::new(),
@@ -145,11 +241,24 @@ impl Default for Config {
             finnhub: FinnhubConfig::default(),
             archive: ArchiveConfig::default(),
             server: ServerConfig::default(),
+            llm: LlmConfig::default(),
+            fulltext: FulltextConfig::default(),
         }
     }
 }
 
 impl Config {
+    pub fn resolved_proxy_prefix(&self) -> Option<String> {
+        let v = std::env::var("PULSE_PROXY_PREFIX")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.proxy_prefix.clone())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        v.map(|p| if p.ends_with('/') { p } else { format!("{p}/") })
+    }
+
     pub fn load(path: Option<&Path>) -> Result<Self> {
         if let Some(p) = path {
             let text = std::fs::read_to_string(p)
@@ -176,6 +285,12 @@ impl Config {
         }
         if self.timeout_secs == 0 {
             return Err(Error::Config("timeout_secs 必须大于 0".into()));
+        }
+        if self.llm.batch_size == 0 {
+            self.llm.batch_size = 20;
+        }
+        if self.llm.concurrency == 0 {
+            self.llm.concurrency = 1;
         }
         if self.max_body_bytes < 16_384 {
             return Err(Error::Config("max_body_bytes 过小".into()));

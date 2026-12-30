@@ -1,0 +1,24 @@
+# linux.do（Discourse 论坛）公开 RSS。
+# 如需走 HTTP 代理前缀，请在 pulse.toml 的 proxy_prefix 统一配置。
+
+[[plugin]]
+id = "linuxdo_latest"
+name = "linux.do 最新话题"
+type = "rss"
+endpoint = "https://linux.do/latest.rss"
+category = "chinese"
+language = "zh"
+enabled = true
+timezone = "Asia/Shanghai"
+notes = "LINUX DO 论坛最新话题（Discourse 公开 RSS）。"
+
+[[plugin]]
+id = "linuxdo_top"
+name = "linux.do 热门话题"
+type = "rss"
+endpoint = "https://linux.do/top.rss"
+category = "chinese"
+language = "zh"
+enabled = true
+timezone = "Asia/Shanghai"
+notes = "LINUX DO 论坛热门话题（年度 period）。"

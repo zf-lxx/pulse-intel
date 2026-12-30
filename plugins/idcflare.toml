@@ -1,0 +1,24 @@
+# IDC Flare（Discourse 论坛）公开 RSS。
+# 如需走 HTTP 代理前缀，请在 pulse.toml 的 proxy_prefix 统一配置。
+
+[[plugin]]
+id = "idcflare_latest"
+name = "IDC Flare 最新话题"
+type = "rss"
+endpoint = "https://idcflare.com/latest.rss"
+category = "chinese"
+language = "zh"
+enabled = true
+timezone = "Asia/Shanghai"
+notes = "IDC Flare 论坛最新话题（Discourse 公开 RSS）。"
+
+[[plugin]]
+id = "idcflare_top"
+name = "IDC Flare 热门话题"
+type = "rss"
+endpoint = "https://idcflare.com/top.rss"
+category = "chinese"
+language = "zh"
+enabled = true
+timezone = "Asia/Shanghai"
+notes = "IDC Flare 论坛热门话题（Discourse 公开 RSS）。"

@@ -23,6 +23,27 @@ pub struct ItemFilter {
 
 pub struct Store {
     conn: Connection,
+    /// 旧归档索引库可能没有 llm_summary / llm_at 列；查询时用 NULL 占位。
+    llm_cols: bool,
+    /// 旧归档索引库可能没有 full_text / full_text_at 列。
+    ft_cols: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingEnrich {
+    pub id: i64,
+    pub source_id: String,
+    pub title: String,
+    pub summary: Option<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingFulltext {
+    pub id: i64,
+    pub source_id: String,
+    pub title: String,
+    pub url: String,
 }
 
 /// SQLite 打开参数：查询走只读，写入用 WAL；mmap/缓存有上限，不把整个库读进内存。
@@ -154,11 +175,23 @@ impl Store {
         if opts.readonly {
             let _ = conn.execute_batch("PRAGMA query_only = ON;");
         }
-        let store = Self { conn };
+        let mut store = Self { conn, llm_cols: false, ft_cols: false };
         if !opts.readonly {
             store.migrate()?;
         }
+        store.llm_cols = store.has_column("items", "llm_summary").unwrap_or(false);
+        store.ft_cols = store.has_column("items", "full_text").unwrap_or(false);
         Ok(store)
+    }
+
+    fn extra_select(&self, prefix: &str) -> String {
+        let (llm_s, llm_at, ft, ft_at) = (
+            if self.llm_cols { format!("{prefix}llm_summary") } else { "NULL AS llm_summary".into() },
+            if self.llm_cols { format!("{prefix}llm_at") } else { "NULL AS llm_at".into() },
+            if self.ft_cols { format!("{prefix}full_text") } else { "NULL AS full_text".into() },
+            if self.ft_cols { format!("{prefix}full_text_at") } else { "NULL AS full_text_at".into() },
+        );
+        format!("{llm_s}, {llm_at}, {ft}, {ft_at}")
     }
 
     pub fn set_busy_timeout_ms(&self, ms: u64) -> Result<()> {
@@ -223,6 +256,42 @@ impl Store {
             "#,
         )?;
         self.ensure_sort_at()?;
+        self.ensure_llm_columns()?;
+        self.ensure_fulltext_columns()?;
+        Ok(())
+    }
+
+    fn ensure_fulltext_columns(&self) -> Result<()> {
+        if !self.has_column("items", "full_text")? {
+            self.conn
+                .execute_batch("ALTER TABLE items ADD COLUMN full_text TEXT;")?;
+        }
+        if !self.has_column("items", "full_text_at")? {
+            self.conn
+                .execute_batch("ALTER TABLE items ADD COLUMN full_text_at TEXT;")?;
+        }
+        if !self.has_column("items", "full_text_error")? {
+            self.conn
+                .execute_batch("ALTER TABLE items ADD COLUMN full_text_error TEXT;")?;
+        }
+        Ok(())
+    }
+
+    fn ensure_llm_columns(&self) -> Result<()> {
+        if !self.has_column("items", "llm_summary")? {
+            self.conn
+                .execute_batch("ALTER TABLE items ADD COLUMN llm_summary TEXT;")?;
+        }
+        if !self.has_column("items", "llm_at")? {
+            self.conn
+                .execute_batch("ALTER TABLE items ADD COLUMN llm_at TEXT;")?;
+        }
+        if !self.has_column("items", "llm_error")? {
+            self.conn
+                .execute_batch("ALTER TABLE items ADD COLUMN llm_error TEXT;")?;
+        }
+        self.conn
+            .execute_batch("CREATE INDEX IF NOT EXISTS idx_items_llm_at ON items(llm_at);")?;
         Ok(())
     }
 
@@ -327,13 +396,14 @@ impl Store {
     }
 
     pub fn search(&self, filter: &ItemFilter) -> Result<Vec<StoredItem>> {
-        let mut sql = String::from(
+        let mut sql = format!(
             r#"
             SELECT items.id, items.source_id, items.source_name, items.title, items.url,
                    items.published_at, items.ingested_at, items.summary, items.language,
-                   items.tags, items.content_hash
+                   items.tags, items.content_hash, {}
             FROM items
             "#,
+            self.extra_select("items.")
         );
         let mut conds: Vec<String> = Vec::new();
         let mut vals: Vec<Value> = Vec::new();
@@ -442,26 +512,32 @@ impl Store {
     }
 
     pub fn get_by_id(&self, id: i64) -> Result<Option<StoredItem>> {
-        let mut stmt = self.conn.prepare(
+        let sql = format!(
             r#"
             SELECT id, source_id, source_name, title, url,
-                   published_at, ingested_at, summary, language, tags, content_hash
+                   published_at, ingested_at, summary, language, tags, content_hash,
+                   {}
             FROM items WHERE id = ?1
             "#,
-        )?;
+            self.extra_select("")
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let item = stmt.query_row(params![id], map_row).optional()?;
         Ok(item)
     }
 
     pub fn get_by_url(&self, url: &str) -> Result<Option<StoredItem>> {
         let norm = normalize_url(url);
-        let mut stmt = self.conn.prepare(
+        let sql = format!(
             r#"
             SELECT id, source_id, source_name, title, url,
-                   published_at, ingested_at, summary, language, tags, content_hash
+                   published_at, ingested_at, summary, language, tags, content_hash,
+                   {}
             FROM items WHERE url = ?1 OR url = ?2
             "#,
-        )?;
+            self.extra_select("")
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let item = stmt.query_row(params![url, norm], map_row).optional()?;
         Ok(item)
     }
@@ -583,16 +659,18 @@ impl Store {
                 r#"
                 INSERT OR IGNORE INTO items
                     (id, source_id, source_name, title, url, published_at, ingested_at,
-                     summary, language, tags, content_hash, sort_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                     summary, language, tags, content_hash, sort_at, llm_summary, llm_at,
+                     full_text, full_text_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                 "#,
             )?;
             let mut stmt_noid = tx.prepare(
                 r#"
                 INSERT OR IGNORE INTO items
                     (source_id, source_name, title, url, published_at, ingested_at,
-                     summary, language, tags, content_hash, sort_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     summary, language, tags, content_hash, sort_at, llm_summary, llm_at,
+                     full_text, full_text_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                 "#,
             )?;
             for it in rows {
@@ -600,6 +678,8 @@ impl Store {
                 let ingested = it.ingested_at.to_rfc3339();
                 let tags = it.tags.join(",");
                 let sk = sort_key(it.published_at.unwrap_or(it.ingested_at));
+                let llm_at = it.llm_at.map(|t| t.to_rfc3339());
+                let ft_at = it.full_text_at.map(|t| t.to_rfc3339());
                 if it.id > 0 {
                     stmt.execute(params![
                         it.id,
@@ -614,6 +694,10 @@ impl Store {
                         tags,
                         it.content_hash,
                         sk,
+                        it.llm_summary,
+                        llm_at,
+                        it.full_text,
+                        ft_at,
                     ])?;
                 } else {
                     stmt_noid.execute(params![
@@ -628,6 +712,10 @@ impl Store {
                         tags,
                         it.content_hash,
                         sk,
+                        it.llm_summary,
+                        llm_at,
+                        it.full_text,
+                        ft_at,
                     ])?;
                 }
             }
@@ -646,6 +734,194 @@ impl Store {
             out.insert(r?);
         }
         Ok(out)
+    }
+
+    /// 待模型增强的条目（热库）。默认只取未处理且尚无关键词标签的。
+    pub fn pending_enrich(
+        &self,
+        sources: &[String],
+        only_untagged: bool,
+        redo: bool,
+        limit: Option<usize>,
+    ) -> Result<Vec<PendingEnrich>> {
+        let mut sql = String::from(
+            "SELECT id, source_id, title, summary, tags FROM items WHERE 1=1",
+        );
+        let mut vals: Vec<Value> = Vec::new();
+        if !redo {
+            sql.push_str(" AND llm_at IS NULL");
+        }
+        if only_untagged {
+            sql.push_str(" AND (tags IS NULL OR tags = '')");
+        }
+        if !sources.is_empty() {
+            let marks: Vec<String> = sources
+                .iter()
+                .enumerate()
+                .map(|(i, _)| format!("?{}", vals.len() + i + 1))
+                .collect();
+            for s in sources {
+                vals.push(Value::Text(s.clone()));
+            }
+            sql.push_str(&format!(" AND source_id IN ({})", marks.join(",")));
+        }
+        sql.push_str(" ORDER BY sort_at DESC, id DESC");
+        if let Some(n) = limit {
+            vals.push(Value::Integer(n as i64));
+            sql.push_str(&format!(" LIMIT ?{}", vals.len()));
+        }
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(vals.iter()), |r| {
+            let tags: String = r.get::<_, Option<String>>(4)?.unwrap_or_default();
+            Ok(PendingEnrich {
+                id: r.get(0)?,
+                source_id: r.get(1)?,
+                title: r.get(2)?,
+                summary: r.get(3)?,
+                tags: if tags.is_empty() {
+                    Vec::new()
+                } else {
+                    tags.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()
+                },
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// 批量写入模型结果：标签合并进 tags（去重），写入 llm_summary 与 llm_at。
+    pub fn apply_enrich_batch(
+        &mut self,
+        rows: &[(i64, Vec<String>, Option<String>)],
+        now: DateTime<Utc>,
+    ) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let mut updated = 0usize;
+        {
+            let mut sel = tx.prepare("SELECT tags FROM items WHERE id = ?1")?;
+            let mut upd = tx.prepare(
+                "UPDATE items SET tags = ?1, llm_summary = ?2, llm_at = ?3, llm_error = NULL WHERE id = ?4",
+            )?;
+            let now_s = now.to_rfc3339();
+            for (id, new_tags, summary) in rows {
+                let cur: Option<String> = sel
+                    .query_row(params![id], |r| r.get::<_, Option<String>>(0))
+                    .optional()?
+                    .flatten();
+                let mut merged: Vec<String> = cur
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .collect();
+                for t in new_tags {
+                    if !merged.iter().any(|x| x == t) {
+                        merged.push(t.clone());
+                    }
+                }
+                let tags = merged.join(",");
+                let n = upd.execute(params![tags, summary, now_s, id])?;
+                if n > 0 {
+                    updated += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn mark_llm_error(&self, ids: &[i64], msg: &str) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare("UPDATE items SET llm_error = ?1 WHERE id = ?2")?;
+        let short: String = msg.chars().take(300).collect();
+        for id in ids {
+            stmt.execute(params![short, id])?;
+        }
+        Ok(())
+    }
+
+    /// 待抓取原文的条目（热库）。默认跳过已成功或已记录不支持/失败错误的条目。
+    pub fn pending_fulltext(
+        &self,
+        sources: &[String],
+        retry: bool,
+        limit: Option<usize>,
+    ) -> Result<Vec<PendingFulltext>> {
+        let mut sql = String::from(
+            "SELECT id, source_id, title, url FROM items WHERE full_text IS NULL",
+        );
+        if !retry {
+            sql.push_str(" AND full_text_error IS NULL");
+        }
+        let mut vals: Vec<Value> = Vec::new();
+        if !sources.is_empty() {
+            let marks: Vec<String> = sources
+                .iter()
+                .enumerate()
+                .map(|(i, _)| format!("?{}", vals.len() + i + 1))
+                .collect();
+            for s in sources {
+                vals.push(Value::Text(s.clone()));
+            }
+            sql.push_str(&format!(" AND source_id IN ({})", marks.join(",")));
+        }
+        sql.push_str(" ORDER BY sort_at DESC, id DESC");
+        if let Some(n) = limit {
+            vals.push(Value::Integer(n as i64));
+            sql.push_str(&format!(" LIMIT ?{}", vals.len()));
+        }
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(vals.iter()), |r| {
+            Ok(PendingFulltext {
+                id: r.get(0)?,
+                source_id: r.get(1)?,
+                title: r.get(2)?,
+                url: r.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn apply_fulltext_batch(
+        &mut self,
+        rows: &[(i64, String)],
+        now: DateTime<Utc>,
+    ) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let mut updated = 0usize;
+        {
+            let mut upd = tx.prepare(
+                "UPDATE items SET full_text = ?1, full_text_at = ?2, full_text_error = NULL WHERE id = ?3",
+            )?;
+            let now_s = now.to_rfc3339();
+            for (id, text) in rows {
+                let n = upd.execute(params![text, now_s, id])?;
+                if n > 0 {
+                    updated += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn mark_fulltext_error(&self, ids: &[i64], msg: &str) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare("UPDATE items SET full_text_error = ?1 WHERE id = ?2")?;
+        let short: String = msg.chars().take(300).collect();
+        for id in ids {
+            stmt.execute(params![short, id])?;
+        }
+        Ok(())
     }
 
     pub fn prune(&mut self, before: DateTime<Utc>, dry_run: bool) -> Result<usize> {
@@ -693,6 +969,16 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredItem> {
                 .collect()
         },
         content_hash: r.get(10)?,
+        llm_summary: r.get(11)?,
+        llm_at: r
+            .get::<_, Option<String>>(12)?
+            .as_deref()
+            .and_then(parse_rfc3339),
+        full_text: r.get(13)?,
+        full_text_at: r
+            .get::<_, Option<String>>(14)?
+            .as_deref()
+            .and_then(parse_rfc3339),
         origin: ItemOrigin::Live,
     })
 }

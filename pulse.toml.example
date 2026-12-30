@@ -10,6 +10,8 @@ retries = 2
 max_body_bytes = 1500000
 user_agent = "PulseIntel/0.1 (info-collector; +https://local/pulse-intel)"
 timezone = "Asia/Shanghai"
+# 可选的 HTTP 前置代理前缀：请求会改写成 {proxy_prefix}{原始URL}
+# proxy_prefix = "https://your-gateway.example/TOKEN/"
 # 文本插件目录（TOML/JSON）
 plugin_dir = "plugins"
 
@@ -60,3 +62,24 @@ search_weeks = 12
 [server]
 bind = "127.0.0.1:8787"
 # token 请用环境变量 PULSE_INTEL_TOKEN 或命令行 --token，不要把密钥写进本文件或仓库
+
+# 可选的模型增强（pulse-intel enrich）：批量补标签 + 一句话中文摘要。
+# 不阻塞 ingest；只处理热库中尚未处理的条目，结果合并进 tags 并写入 llm_summary。
+[llm]
+enabled = false
+# OpenAI 兼容接口基址（会拼接 /chat/completions）
+base_url = "http://127.0.0.1:8000/v1"
+model = ""
+# 密钥从环境变量读取，不要把密钥写进本文件
+api_key_env = "PULSE_LLM_API_KEY"
+batch_size = 20
+concurrency = 2
+timeout_secs = 60
+max_input_chars = 800
+max_summary_chars = 80
+
+[fulltext]
+# 可选：无头浏览器可执行文件（blood-browser），用于抓取不支持来源的正文
+# browser_bin = "/data-new/blood-browser-test/blood-browser"
+browser_timeout_secs = 30
+browser_concurrency = 3

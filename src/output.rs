@@ -52,6 +52,14 @@ pub struct ItemExport {
     pub tags: Vec<String>,
     pub content_hash: String,
     pub origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llm_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llm_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_text_at: Option<String>,
 }
 
 pub fn export_item(it: &StoredItem) -> ItemExport {
@@ -70,6 +78,10 @@ pub fn export_item(it: &StoredItem) -> ItemExport {
         tags: it.tags.clone(),
         content_hash: it.content_hash.clone(),
         origin: it.origin.export_value(),
+        llm_summary: it.llm_summary.clone(),
+        llm_at: it.llm_at.map(|t| t.to_rfc3339()),
+        full_text: it.full_text.clone(),
+        full_text_at: it.full_text_at.map(|t| t.to_rfc3339()),
     }
 }
 
@@ -149,6 +161,11 @@ pub fn format_item_block(index: usize, it: &StoredItem, tz: Tz) -> String {
         s.push_str("   ");
         s.push_str(&truncate(sum, 160));
     }
+    if let Some(sum) = it.llm_summary.as_deref().filter(|x| !x.is_empty()) {
+        s.push('\n');
+        s.push_str("   AI：");
+        s.push_str(&truncate(sum, 160));
+    }
     s.push('\n');
     s.push_str("   ");
     s.push_str(&it.url);
@@ -163,8 +180,15 @@ pub fn format_item_detail(it: &StoredItem, tz: Tz) -> String {
         .unwrap_or_else(|| "未知".into());
     let ingested = format_local(it.ingested_at, tz);
     let tags = if it.tags.is_empty() { "（无）".into() } else { it.tags.join(", ") };
+    let llm_summary = it.llm_summary.as_deref().unwrap_or("（未生成）");
+    let llm_at = it.llm_at.map(|t| format_local(t, tz)).unwrap_or_else(|| "（未处理）".into());
+    let full_text_at = it
+        .full_text_at
+        .map(|t| format_local(t, tz))
+        .unwrap_or_else(|| "（未抓取）".into());
+    let full_text = it.full_text.as_deref().unwrap_or("（未抓取原文）");
     format!(
-        "ID:            {}\n标题:          {}\n来源:          {} ({})\n位置:          {}\n语言:          {}\n标签:          {}\n发布时间:      {}\n采集时间:      {}\n链接:          {}\n内容哈希:      {}\n摘要:\n{}\n",
+        "ID:            {}\n标题:          {}\n来源:          {} ({})\n位置:          {}\n语言:          {}\n标签:          {}\n发布时间:      {}\n采集时间:      {}\n模型处理:      {}\n模型摘要:      {}\n原文抓取:      {}\n原文:\n{}\n链接:          {}\n内容哈希:      {}\n摘要:\n{}\n",
         it.id,
         it.title,
         it.source_name,
@@ -174,6 +198,10 @@ pub fn format_item_detail(it: &StoredItem, tz: Tz) -> String {
         tags,
         published,
         ingested,
+        llm_at,
+        llm_summary,
+        full_text_at,
+        full_text,
         it.url,
         it.content_hash,
         it.summary.as_deref().unwrap_or("（无）"),

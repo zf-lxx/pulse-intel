@@ -1,0 +1,13 @@
+# 什么值得买：仅原创频道 RSS 可公开访问。
+# 主站 www.smzdm.com/feed/ 会被腾讯验证码拦截，不可用。
+
+[[plugin]]
+id = "smzdm_post"
+name = "什么值得买 原创"
+type = "rss"
+endpoint = "https://post.smzdm.com/feed/"
+category = "chinese"
+language = "zh"
+enabled = true
+timezone = "Asia/Shanghai"
+notes = "什么值得买原创频道公开 RSS（post.smzdm.com/feed/，直连可用）。主站优惠 feed 被腾讯验证码拦截，未接入。"

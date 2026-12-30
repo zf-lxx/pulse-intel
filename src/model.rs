@@ -164,6 +164,18 @@ pub struct StoredItem {
     pub language: String,
     pub tags: Vec<String>,
     pub content_hash: String,
+    /// 模型生成的简短摘要（enrich 后写入）；未处理为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_summary: Option<String>,
+    /// 模型增强完成时间；None 表示尚未处理。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_at: Option<DateTime<Utc>>,
+    /// 抓取到的原文正文（纯文本）；未抓取为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_text: Option<String>,
+    /// 原文抓取时间。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_text_at: Option<DateTime<Utc>>,
     /// 热库或某个归档文件。不写入归档 JSONL。
     #[serde(default, skip)]
     pub origin: ItemOrigin,

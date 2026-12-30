@@ -46,6 +46,19 @@ pulse-intel search 油价 --channel "OilPrice" --since 6h
 pulse-intel what --topic gold --since 09:00 --until 11:30
 pulse-intel what 原油 --hours 24
 
+# 模型增强（可选）：批量补标签 + 一句话中文摘要，不阻塞采集
+# 需要在配置 [llm] 里 enabled=true、base_url、model（密钥走环境变量）
+pulse-intel enrich --dry-run   # 只看待处理数量
+pulse-intel enrich --limit 50  # 只处理尚未打标签且未模型处理的条目
+pulse-intel enrich --all       # 包含已有标签的未处理条目
+pulse-intel enrich --force --source cnbc_business  # 重新处理已处理过的条目
+
+# 原文抓取：抓取正文全文（目前支持 linux.do / idcflare.com / 什么值得买）
+pulse-intel fetch-fulltext --dry-run
+pulse-intel fetch-fulltext --source linuxdo_latest --limit 20
+pulse-intel fetch-fulltext --source smzdm_post --limit 20
+pulse-intel fetch-fulltext --source idcflare_latest --force   # 重试失败/不支持的条目
+
 # 其它
 pulse-intel show 42
 pulse-intel tags
@@ -113,6 +126,23 @@ curl 'http://127.0.0.1:8787/what?topic=oil&hours=24'
 详细核对记录、放弃的端点与原因见 [SOURCES.md](SOURCES.md)。
 
 限制：只使用公开 RSS/Atom/API，不登录、不绕过付费墙；默认只保存标题/摘要/链接，不抓正文；Google News 链接常为中转地址；GDELT 有约 5 秒一次的频率限制；部分站点偶发 403/429。
+
+## 模型增强（可选）
+
+`pulse-intel enrich` 调用任意 OpenAI 兼容接口（配置 `[llm]`：`enabled`、`base_url`、`model`，密钥用环境变量 `PULSE_LLM_API_KEY`，也可用 `PULSE_LLM_BASE_URL` / `PULSE_LLM_MODEL` 临时覆盖）。它批量给条目补固定词表标签（oil/gold/tech/semiconductor/optical/yields/macro）并生成一句中文摘要：
+
+- 结果合并进原有 `tags`（关键词标签去重合并），摘要写入 `llm_summary` 并在 `show` / 导出中列出。
+- 默认只处理「未模型处理且尚无标签」的条目；`--all` 包含已有标签的未处理条目，`--force` 重处理已处理过的条目。
+- 失败不会影响已采集数据，也不会无限重试阻塞；下一轮 `enrich` 会继续处理。
+
+## 原文抓取（fetch-fulltext）
+
+RSS 只提供摘要，且默认截到 400 字。`pulse-intel fetch-fulltext` 可按来源抓取正文纯文本并存入 `full_text`（`show` 可查看，JSON 导出也带 `full_text`）：
+
+- `linux.do` / `idcflare.com`：Discourse 论坛，用主题 JSON `/t/topic/<id>.json` 取主帖 + 前几个回帖（自动复用插件里的前缀代理）。
+- 什么值得买（`smzdm_post`）：抓文章 HTML，抽取 `detail-article` / `article_content` 正文容器；直连遇验证码时自动换配置前缀再试。
+- 其他来源暂标记为不支持，以后可按来源类型扩展提取器。
+- 失败/不支持的条目不阻塞其它条目；`--force` 可重试。
 
 ## 测试
 

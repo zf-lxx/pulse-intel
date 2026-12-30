@@ -14,3 +14,6 @@ archives/
 research/
 data/
 *.log
+
+# 本地生成的简报文件
+财经新闻简报-*

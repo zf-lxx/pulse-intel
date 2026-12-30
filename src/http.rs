@@ -70,6 +70,7 @@ pub struct FetchContext {
     timeout: Duration,
     max_bytes: usize,
     retries: u32,
+    proxy_prefix: Option<String>,
     pub default_tz: Tz,
 }
 
@@ -94,6 +95,7 @@ impl FetchContext {
             timeout: Duration::from_secs(cfg.timeout_secs),
             max_bytes: cfg.max_body_bytes,
             retries: cfg.retries,
+            proxy_prefix: cfg.resolved_proxy_prefix(),
             default_tz: tz_from_name(&cfg.timezone),
         })
     }
@@ -151,7 +153,13 @@ impl FetchContext {
             Some(g) => Some(g.wait().await),
             None => None,
         };
-        let mut req = self.client.get(url).timeout(timeout.unwrap_or(self.timeout));
+        let target = match &self.proxy_prefix {
+            Some(p) if url.starts_with("http://") || url.starts_with("https://") => {
+                format!("{p}{url}")
+            }
+            _ => url.to_string(),
+        };
+        let mut req = self.client.get(&target).timeout(timeout.unwrap_or(self.timeout));
         for (k, v) in headers {
             match (reqwest::header::HeaderName::from_bytes(k.as_bytes()), reqwest::header::HeaderValue::from_str(v)) {
                 (Ok(name), Ok(val)) => {

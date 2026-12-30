@@ -3,6 +3,8 @@ pub mod archive;
 pub mod classify;
 pub mod cliutil;
 pub mod config;
+pub mod enrich;
+pub mod fulltext;
 pub mod error;
 pub mod http;
 pub mod ingest;

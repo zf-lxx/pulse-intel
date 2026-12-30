@@ -7,8 +7,8 @@ license = "MIT"
 publish = false
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "stream", "json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "process"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "stream", "json", "http2"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 feed-rs = "2"
 clap = { version = "4", features = ["derive", "wrap_help"] }

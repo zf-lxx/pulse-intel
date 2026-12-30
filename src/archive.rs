@@ -39,6 +39,14 @@ pub struct ArchiveRecord {
     pub published_at_beijing: Option<String>,
     pub ingested_at_beijing: String,
     pub content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_text_at: Option<String>,
 }
 
 impl ArchiveRecord {
@@ -57,6 +65,10 @@ impl ArchiveRecord {
             published_at_beijing: it.published_at.map(format_beijing),
             ingested_at_beijing: format_beijing(it.ingested_at),
             content_hash: it.content_hash.clone(),
+            llm_summary: it.llm_summary.clone(),
+            llm_at: it.llm_at.map(|t| t.to_rfc3339()),
+            full_text: it.full_text.clone(),
+            full_text_at: it.full_text_at.map(|t| t.to_rfc3339()),
         }
     }
 
@@ -78,6 +90,10 @@ impl ArchiveRecord {
             language: self.language,
             tags: self.tags,
             content_hash: self.content_hash,
+            llm_summary: self.llm_summary,
+            llm_at: self.llm_at.as_deref().and_then(crate::timeutil::parse_rfc3339),
+            full_text: self.full_text,
+            full_text_at: self.full_text_at.as_deref().and_then(crate::timeutil::parse_rfc3339),
             origin: ItemOrigin::Archive { file: file.to_string() },
         }
     }

@@ -258,6 +258,42 @@ enum Command {
         #[arg(long, alias = "channel")]
         source: Vec<String>,
     },
+    /// 用模型批量补充标签与一句话摘要（可选，不阻塞采集）
+    Enrich {
+        /// 只处理指定渠道（id 或显示名，可重复或逗号分隔）
+        #[arg(short, long = "source", alias = "channel")]
+        source: Vec<String>,
+        /// 最多处理多少条
+        #[arg(long)]
+        limit: Option<usize>,
+        /// 包含已有标签但尚未模型处理过的条目
+        #[arg(long)]
+        all: bool,
+        /// 重新处理已模型处理过的条目
+        #[arg(long)]
+        force: bool,
+        /// 只统计候选，不调用模型写库
+        #[arg(long)]
+        dry_run: bool,
+        /// 覆盖配置中的每批条数
+        #[arg(long)]
+        batch_size: Option<usize>,
+    },
+    /// 抓取条目原文正文（目前支持 linux.do / idcflare.com / 什么值得买）
+    FetchFulltext {
+        /// 只处理指定渠道（id 或显示名，可重复或逗号分隔）
+        #[arg(short, long = "source", alias = "channel")]
+        source: Vec<String>,
+        /// 最多处理多少条
+        #[arg(long)]
+        limit: Option<usize>,
+        /// 重试以前失败或标记为不支持的条目
+        #[arg(long)]
+        force: bool,
+        /// 只统计候选，不抓取写库
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -495,6 +531,52 @@ async fn real_main(cli: Cli) -> Result<()> {
         Command::Watch { interval, source } => {
             watch_loop(&cfg, &interval, &source, json).await?;
         }
+        Command::Enrich { source, limit, all, force, dry_run, batch_size } => {
+            let channels = resolve_optional_channels(&cfg, &source)?;
+            let mut store = Store::open(&cfg.db_path)?;
+            let opts = pulse_intel::enrich::EnrichOptions {
+                sources: channels,
+                limit,
+                all,
+                redo: force,
+                dry_run,
+                batch_size,
+            };
+            let report = pulse_intel::enrich::run_enrich(&cfg, &mut store, &opts, json).await?;
+            if json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "模型 {} | 候选 {} 条 | 批次 {} | 更新 {} | 失败 {} 批（{} 条）{}",
+                    report.model, report.candidates, report.batches, report.updated,
+                    report.failed_batches, report.failed_items,
+                    if report.dry_run { "（试运行）" } else { "" }
+                );
+            }
+        }
+        Command::FetchFulltext { source, limit, force, dry_run } => {
+            let channels = resolve_optional_channels(&cfg, &source)?;
+            let mut store = Store::open(&cfg.db_path)?;
+            let opts = pulse_intel::fulltext::FulltextOptions {
+                sources: channels,
+                limit,
+                force,
+                dry_run,
+            };
+            let report = pulse_intel::fulltext::run_fulltext(&cfg, &mut store, &opts, json).await?;
+            if json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "原文抓取 | 候选 {} 条 | 更新 {} | 失败 {} | 不支持 {} {}",
+                    report.candidates,
+                    report.updated,
+                    report.failed,
+                    report.unsupported,
+                    if report.dry_run { "（试运行）" } else { "" }
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -698,6 +780,12 @@ fn print_config(cfg: &Config, json: bool) -> Result<()> {
     if json {
         print_json(&serde_json::json!({
             "loaded_from": cfg.loaded_from,
+            "llm_enabled": cfg.llm.enabled,
+            "llm_base_url": cfg.llm.resolved_base_url(),
+            "llm_model": cfg.llm.resolved_model(),
+            "llm_key": if cfg.llm.resolved_api_key().is_some() { "已配置（不显示）" } else { "未配置" },
+            "llm_batch_size": cfg.llm.batch_size,
+            "llm_concurrency": cfg.llm.concurrency,
             "db_path": cfg.db_path,
             "concurrency": cfg.concurrency,
             "timeout_secs": cfg.timeout_secs,
@@ -737,6 +825,13 @@ fn print_config(cfg: &Config, json: bool) -> Result<()> {
         println!("热库保留:    {} 天（亚洲/上海日历）  自动归档: {}  默认检索归档周: {}", cfg.archive.keep_days, if cfg.archive.auto { "开" } else { "关" }, if cfg.archive.search_weeks == 0 { DEFAULT_SEARCH_WEEKS } else { cfg.archive.search_weeks });
         println!("服务监听:    {}", if cfg.server.bind.trim().is_empty() { "127.0.0.1:8787" } else { cfg.server.bind.trim() });
         println!("服务令牌:    {}", if cfg.resolve_token(None).is_some() { "已配置（不显示）" } else { "未配置（仅建议绑在 127.0.0.1）" });
+        println!(
+            "模型增强:    {}，模型 {}，接口 {}，密钥 {}",
+            if cfg.llm.enabled { "启用" } else { "关闭" },
+            if cfg.llm.resolved_model().is_empty() { "（未配置）".into() } else { cfg.llm.resolved_model() },
+            cfg.llm.resolved_base_url(),
+            if cfg.llm.resolved_api_key().is_some() { "已配置（不显示）" } else { "未配置" }
+        );
     }
     Ok(())
 }
