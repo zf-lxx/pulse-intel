@@ -51,6 +51,21 @@ pulse-intel show 42
 
 中文 Google News 插件应使用 `language = "zh"`（默认 `hl=zh-CN`、`gl=CN`、`ceid=CN:zh-Hans`）。写成 `gl=US` 时标题经常变成英文。
 
+## 机器翻译（可选）
+
+配置 `[translate]`（`enabled=true`、`base_url`、令牌用环境变量 `MT_API_TOKEN` 或本地未入库的 `token`）后：
+
+```bash
+pulse-intel translate --dry-run
+pulse-intel translate --limit 50
+pulse-intel translate --force --source cnbc_business
+```
+
+- 标题/摘要译文写入 `translated_title` / `translated_summary`（并进 FTS，中文可搜英文条目的译文）；默认跳过中文条目。
+- `auto=true` 时 `ingest` / `watch` 结束后自动翻译；失败只记 `translate_error`，不影响采集。
+- `--from` / `--to` 可覆盖方向（默认目标 `zh-Hans`，语言按条目 `language` 自动判断）。
+- 支持 MTranServer（`POST /translate`），例如 `https://mt.zhufu.de5.net`。
+
 ## 归档
 
 热库默认只保留最近 7 个北京日历天，更旧数据按 ISO 周压到 `archives/items-YYYY-Www.jsonl.zst`（带 sidecar 索引）。压缩不是删除，查询会自动合并。

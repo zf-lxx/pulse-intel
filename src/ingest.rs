@@ -151,6 +151,22 @@ pub async fn run_ingest(
         );
     }
     if !dry_run {
+        if cfg.translate.enabled && cfg.translate.auto {
+            let opts = crate::translate::TranslateOptions {
+                sources: only.to_vec(),
+                ..Default::default()
+            };
+            match crate::translate::run_translate(cfg, store, &opts, fmt == Format::Json).await {
+                Ok(rep) if fmt != Format::Json && rep.candidates > 0 => {
+                    eprintln!(
+                        "自动翻译：更新 {} 条，失败 {} 条，跳过 {} 条。",
+                        rep.updated, rep.failed, rep.skipped
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("自动翻译失败（采集数据已保留）: {e}"),
+            }
+        }
         if let Err(e) = crate::archive::maybe_auto_archive(cfg, store, fmt) {
             eprintln!("自动归档失败（热库数据未删）: {e}");
         }

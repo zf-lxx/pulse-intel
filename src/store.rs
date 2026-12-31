@@ -27,6 +27,8 @@ pub struct Store {
     llm_cols: bool,
     /// 旧归档索引库可能没有 full_text / full_text_at 列。
     ft_cols: bool,
+    /// 旧归档索引库可能没有 translated_title / translated_summary 等列。
+    tr_cols: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -44,6 +46,15 @@ pub struct PendingFulltext {
     pub source_id: String,
     pub title: String,
     pub url: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingTranslate {
+    pub id: i64,
+    pub source_id: String,
+    pub language: String,
+    pub title: String,
+    pub summary: Option<String>,
 }
 
 /// SQLite 打开参数：查询走只读，写入用 WAL；mmap/缓存有上限，不把整个库读进内存。
@@ -175,12 +186,13 @@ impl Store {
         if opts.readonly {
             let _ = conn.execute_batch("PRAGMA query_only = ON;");
         }
-        let mut store = Self { conn, llm_cols: false, ft_cols: false };
+        let mut store = Self { conn, llm_cols: false, ft_cols: false, tr_cols: false };
         if !opts.readonly {
             store.migrate()?;
         }
         store.llm_cols = store.has_column("items", "llm_summary").unwrap_or(false);
         store.ft_cols = store.has_column("items", "full_text").unwrap_or(false);
+        store.tr_cols = store.has_column("items", "translated_title").unwrap_or(false);
         Ok(store)
     }
 
@@ -191,7 +203,13 @@ impl Store {
             if self.ft_cols { format!("{prefix}full_text") } else { "NULL AS full_text".into() },
             if self.ft_cols { format!("{prefix}full_text_at") } else { "NULL AS full_text_at".into() },
         );
-        format!("{llm_s}, {llm_at}, {ft}, {ft_at}")
+        let (tt, ts, ta, te) = (
+            if self.tr_cols { format!("{prefix}translated_title") } else { "NULL AS translated_title".into() },
+            if self.tr_cols { format!("{prefix}translated_summary") } else { "NULL AS translated_summary".into() },
+            if self.tr_cols { format!("{prefix}translate_at") } else { "NULL AS translate_at".into() },
+            if self.tr_cols { format!("{prefix}translate_error") } else { "NULL AS translate_error".into() },
+        );
+        format!("{llm_s}, {llm_at}, {ft}, {ft_at}, {tt}, {ts}, {ta}, {te}")
     }
 
     pub fn set_busy_timeout_ms(&self, ms: u64) -> Result<()> {
@@ -258,6 +276,73 @@ impl Store {
         self.ensure_sort_at()?;
         self.ensure_llm_columns()?;
         self.ensure_fulltext_columns()?;
+        self.ensure_translate_columns()?;
+        self.ensure_fts_columns()?;
+        Ok(())
+    }
+
+    fn ensure_translate_columns(&self) -> Result<()> {
+        if !self.has_column("items", "translated_title")? {
+            self.conn
+                .execute_batch("ALTER TABLE items ADD COLUMN translated_title TEXT;")?;
+        }
+        if !self.has_column("items", "translated_summary")? {
+            self.conn
+                .execute_batch("ALTER TABLE items ADD COLUMN translated_summary TEXT;")?;
+        }
+        if !self.has_column("items", "translate_at")? {
+            self.conn
+                .execute_batch("ALTER TABLE items ADD COLUMN translate_at TEXT;")?;
+        }
+        if !self.has_column("items", "translate_error")? {
+            self.conn
+                .execute_batch("ALTER TABLE items ADD COLUMN translate_error TEXT;")?;
+        }
+        self.conn
+            .execute_batch("CREATE INDEX IF NOT EXISTS idx_items_translate_at ON items(translate_at);")?;
+        Ok(())
+    }
+
+    /// 旧库的 FTS 只索引 title/summary；补上译文列后重建，让中文查询能命中译文。
+    /// 注意：只读打开的旧归档 sidecar 不做迁移，继续使用原有 FTS 列。
+    fn ensure_fts_columns(&self) -> Result<()> {
+        if self.has_column("items_fts", "translated_title").unwrap_or(false) {
+            return Ok(());
+        }
+        self.conn.execute_batch(
+            r#"
+            DROP TRIGGER IF EXISTS items_ai;
+            DROP TRIGGER IF EXISTS items_ad;
+            DROP TRIGGER IF EXISTS items_au;
+            DROP TABLE IF EXISTS items_fts;
+            CREATE VIRTUAL TABLE items_fts USING fts5(
+                title,
+                summary,
+                translated_title,
+                translated_summary,
+                source_name,
+                tags,
+                content='items',
+                content_rowid='id',
+                tokenize='trigram'
+            );
+            CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+                INSERT INTO items_fts(rowid, title, summary, translated_title, translated_summary, source_name, tags)
+                VALUES (new.id, new.title, new.summary, new.translated_title, new.translated_summary, new.source_name, new.tags);
+            END;
+            CREATE TRIGGER items_ad AFTER DELETE ON items BEGIN
+                INSERT INTO items_fts(items_fts, rowid, title, summary, translated_title, translated_summary, source_name, tags)
+                VALUES ('delete', old.id, old.title, old.summary, old.translated_title, old.translated_summary, old.source_name, old.tags);
+            END;
+            CREATE TRIGGER items_au AFTER UPDATE ON items BEGIN
+                INSERT INTO items_fts(items_fts, rowid, title, summary, translated_title, translated_summary, source_name, tags)
+                VALUES ('delete', old.id, old.title, old.summary, old.translated_title, old.translated_summary, old.source_name, old.tags);
+                INSERT INTO items_fts(rowid, title, summary, translated_title, translated_summary, source_name, tags)
+                VALUES (new.id, new.title, new.summary, new.translated_title, new.translated_summary, new.source_name, new.tags);
+            END;
+            INSERT INTO items_fts(items_fts) VALUES('rebuild');
+            "#,
+        )?;
         Ok(())
     }
 
@@ -434,7 +519,7 @@ impl Store {
                 for t in g {
                     vals.push(Value::Text(like_contains(t)));
                     marks.push(format!(
-                        "(IFNULL(items.title,'') || ' ' || IFNULL(items.summary,'') LIKE ?{} ESCAPE '\\')",
+                        "(IFNULL(items.title,'') || ' ' || IFNULL(items.summary,'') || ' ' || IFNULL(items.translated_title,'') || ' ' || IFNULL(items.translated_summary,'') LIKE ?{} ESCAPE '\\')",
                         vals.len()
                     ));
                 }
@@ -660,8 +745,8 @@ impl Store {
                 INSERT OR IGNORE INTO items
                     (id, source_id, source_name, title, url, published_at, ingested_at,
                      summary, language, tags, content_hash, sort_at, llm_summary, llm_at,
-                     full_text, full_text_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                     full_text, full_text_at, translated_title, translated_summary, translate_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                 "#,
             )?;
             let mut stmt_noid = tx.prepare(
@@ -669,8 +754,8 @@ impl Store {
                 INSERT OR IGNORE INTO items
                     (source_id, source_name, title, url, published_at, ingested_at,
                      summary, language, tags, content_hash, sort_at, llm_summary, llm_at,
-                     full_text, full_text_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                     full_text, full_text_at, translated_title, translated_summary, translate_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                 "#,
             )?;
             for it in rows {
@@ -680,6 +765,7 @@ impl Store {
                 let sk = sort_key(it.published_at.unwrap_or(it.ingested_at));
                 let llm_at = it.llm_at.map(|t| t.to_rfc3339());
                 let ft_at = it.full_text_at.map(|t| t.to_rfc3339());
+                let tr_at = it.translate_at.map(|t| t.to_rfc3339());
                 if it.id > 0 {
                     stmt.execute(params![
                         it.id,
@@ -698,6 +784,9 @@ impl Store {
                         llm_at,
                         it.full_text,
                         ft_at,
+                        it.translated_title,
+                        it.translated_summary,
+                        tr_at,
                     ])?;
                 } else {
                     stmt_noid.execute(params![
@@ -716,6 +805,9 @@ impl Store {
                         llm_at,
                         it.full_text,
                         ft_at,
+                        it.translated_title,
+                        it.translated_summary,
+                        tr_at,
                     ])?;
                 }
             }
@@ -924,6 +1016,112 @@ impl Store {
         Ok(())
     }
 
+    /// 待翻译的条目（热库）。默认跳过已成功、已记录错误以及已经是目标语言的条目。
+    /// `force=true` 时重新处理已处理过或失败过的条目。
+    pub fn pending_translate(
+        &self,
+        sources: &[String],
+        force: bool,
+        limit: Option<usize>,
+        target_lang: &str,
+    ) -> Result<Vec<PendingTranslate>> {
+        let mut sql = String::from(
+            "SELECT id, source_id, IFNULL(language,''), title, summary FROM items WHERE 1=1",
+        );
+        let mut vals: Vec<Value> = Vec::new();
+        if !force {
+            sql.push_str(" AND translate_at IS NULL AND translate_error IS NULL");
+        }
+        // 目标语言本身不需要翻译（如 zh / zh-CN / Chinese）。
+        let target = target_lang.trim().to_ascii_lowercase();
+        let primary = target
+            .split(|c| c == '-' || c == '_')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let names: Vec<String> = match primary.as_str() {
+            "zh" => vec!["zh%".into(), "chinese%".into()],
+            "en" => vec!["en%".into(), "english%".into()],
+            "ja" => vec!["ja%".into(), "japanese%".into()],
+            "ko" => vec!["ko%".into(), "korean%".into()],
+            "" => Vec::new(),
+            p => vec![format!("{p}%")],
+        };
+        for pat in names {
+            vals.push(Value::Text(pat));
+            sql.push_str(&format!(
+                " AND lower(IFNULL(language,'')) NOT LIKE ?{}",
+                vals.len()
+            ));
+        }
+        if !sources.is_empty() {
+            let marks: Vec<String> = sources
+                .iter()
+                .enumerate()
+                .map(|(i, _)| format!("?{}", vals.len() + i + 1))
+                .collect();
+            for s in sources {
+                vals.push(Value::Text(s.clone()));
+            }
+            sql.push_str(&format!(" AND source_id IN ({})", marks.join(",")));
+        }
+        sql.push_str(" ORDER BY sort_at DESC, id DESC");
+        if let Some(n) = limit {
+            vals.push(Value::Integer(n as i64));
+            sql.push_str(&format!(" LIMIT ?{}", vals.len()));
+        }
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(vals.iter()), |r| {
+            Ok(PendingTranslate {
+                id: r.get(0)?,
+                source_id: r.get(1)?,
+                language: r.get(2)?,
+                title: r.get(3)?,
+                summary: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// 批量写入译文并清除错误标记。
+    pub fn apply_translate_batch(
+        &mut self,
+        rows: &[(i64, Option<String>, Option<String>)],
+        now: DateTime<Utc>,
+    ) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let mut updated = 0usize;
+        {
+            let mut upd = tx.prepare(
+                "UPDATE items SET translated_title = ?1, translated_summary = ?2, translate_at = ?3, translate_error = NULL WHERE id = ?4",
+            )?;
+            let now_s = now.to_rfc3339();
+            for (id, title, summary) in rows {
+                let n = upd.execute(params![title, summary, now_s, id])?;
+                if n > 0 {
+                    updated += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn mark_translate_error(&self, ids: &[i64], msg: &str) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare("UPDATE items SET translate_error = ?1 WHERE id = ?2")?;
+        let short: String = msg.chars().take(300).collect();
+        for id in ids {
+            stmt.execute(params![short, id])?;
+        }
+        Ok(())
+    }
+
     pub fn prune(&mut self, before: DateTime<Utc>, dry_run: bool) -> Result<usize> {
         let cutoff = sort_key(before);
         if dry_run {
@@ -979,6 +1177,13 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredItem> {
             .get::<_, Option<String>>(14)?
             .as_deref()
             .and_then(parse_rfc3339),
+        translated_title: r.get(15)?,
+        translated_summary: r.get(16)?,
+        translate_at: r
+            .get::<_, Option<String>>(17)?
+            .as_deref()
+            .and_then(parse_rfc3339),
+        translate_error: r.get(18)?,
         origin: ItemOrigin::Live,
     })
 }
@@ -1047,7 +1252,13 @@ pub fn item_matches(it: &StoredItem, filter: &ItemFilter) -> bool {
     if let Some(q) = filter.query.as_deref() {
         let groups = crate::aliases::query_groups(q);
         if !groups.is_empty() {
-            let hay = format!("{} {}", it.title, it.summary.as_deref().unwrap_or(""));
+            let hay = format!(
+                "{} {} {} {}",
+                it.title,
+                it.summary.as_deref().unwrap_or(""),
+                it.translated_title.as_deref().unwrap_or(""),
+                it.translated_summary.as_deref().unwrap_or("")
+            );
             if !crate::aliases::haystack_matches(&hay, &groups) {
                 return false;
             }

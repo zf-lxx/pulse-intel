@@ -14,5 +14,6 @@ pub mod query;
 pub mod sources;
 pub mod server;
 pub mod store;
+pub mod translate;
 pub mod timeutil;
 pub mod util;

@@ -29,6 +29,7 @@ pub struct Config {
     pub archive: ArchiveConfig,
     pub server: ServerConfig,
     pub llm: LlmConfig,
+    pub translate: TranslateConfig,
     pub fulltext: FulltextConfig,
 }
 
@@ -85,6 +86,100 @@ pub struct LlmConfig {
     pub max_input_chars: usize,
     /// 模型生成摘要的最大字数（提示词约束）。
     pub max_summary_chars: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct TranslateConfig {
+    /// 是否启用翻译（translate 子命令，以及 ingest/watch 时的自动翻译）；默认关闭。
+    pub enabled: bool,
+    /// 启用后在 ingest/watch 结束时自动翻译待处理条目；默认开启。
+    pub auto: bool,
+    /// 翻译服务基址（会拼接 /translate），如 https://mt.zhufu.de5.net 或 http://127.0.0.1:8989。
+    pub base_url: String,
+    /// 令牌所在环境变量名（也可在本地未入库的配置里写 token）。
+    pub token_env: String,
+    /// 令牌（可选；优先读取环境变量，不要把真实密钥提交进仓库）。
+    pub token: Option<String>,
+    /// 目标语言，如 zh-Hans。
+    pub target_lang: String,
+    /// 条目缺少 language 时假定的源语言。
+    pub default_from: String,
+    pub timeout_secs: u64,
+    /// 同时进行的翻译请求数。
+    pub concurrency: usize,
+    /// 单次送入翻译服务的最大字符数。
+    pub max_chars: usize,
+}
+
+impl Default for TranslateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto: true,
+            base_url: "https://mt.zhufu.de5.net".into(),
+            token_env: "MT_API_TOKEN".into(),
+            token: None,
+            target_lang: "zh-Hans".into(),
+            default_from: "en".into(),
+            timeout_secs: 30,
+            concurrency: 4,
+            max_chars: 1500,
+        }
+    }
+}
+
+impl TranslateConfig {
+    pub fn resolved_base_url(&self) -> String {
+        std::env::var("PULSE_TRANSLATE_BASE_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.base_url.trim().trim_end_matches('/').to_string())
+    }
+
+    pub fn endpoint(&self) -> String {
+        let base = self.resolved_base_url();
+        let base = base.trim_end_matches('/');
+        if base.ends_with("/translate") {
+            base.to_string()
+        } else {
+            format!("{base}/translate")
+        }
+    }
+
+    pub fn resolved_token(&self) -> Option<String> {
+        let env_name = if self.token_env.trim().is_empty() {
+            "MT_API_TOKEN"
+        } else {
+            self.token_env.trim()
+        };
+        std::env::var(env_name)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("MT_API_TOKEN")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                self.token
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            })
+    }
+
+    pub fn resolved_target_lang(&self) -> String {
+        if self.target_lang.trim().is_empty() {
+            "zh-Hans".into()
+        } else {
+            self.target_lang.trim().to_string()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -242,6 +337,7 @@ impl Default for Config {
             archive: ArchiveConfig::default(),
             server: ServerConfig::default(),
             llm: LlmConfig::default(),
+            translate: TranslateConfig::default(),
             fulltext: FulltextConfig::default(),
         }
     }
@@ -291,6 +387,18 @@ impl Config {
         }
         if self.llm.concurrency == 0 {
             self.llm.concurrency = 1;
+        }
+        if self.translate.concurrency == 0 {
+            self.translate.concurrency = 1;
+        }
+        if self.translate.timeout_secs == 0 {
+            self.translate.timeout_secs = 30;
+        }
+        if self.translate.max_chars < 50 {
+            self.translate.max_chars = 1500;
+        }
+        if self.translate.target_lang.trim().is_empty() {
+            self.translate.target_lang = "zh-Hans".into();
         }
         if self.max_body_bytes < 16_384 {
             return Err(Error::Config("max_body_bytes 过小".into()));

@@ -53,6 +53,13 @@ pulse-intel enrich --limit 50  # 只处理尚未打标签且未模型处理的�
 pulse-intel enrich --all       # 包含已有标签的未处理条目
 pulse-intel enrich --force --source cnbc_business  # 重新处理已处理过的条目
 
+# 机器翻译（可选）：把外语条目的标题与摘要译成中文
+# 需要在配置 [translate] 里 enabled=true、base_url（令牌走 MT_API_TOKEN 或本地未入库配置）
+pulse-intel translate --dry-run   # 只看待翻译数量
+pulse-intel translate --limit 50  # 翻译尚未处理的条目
+pulse-intel translate --force --source cnbc_business  # 重译
+# enabled=true 且 auto=true 时，ingest / watch 结束后会自动翻译待处理条目
+
 # 原文抓取：抓取正文全文（目前支持 linux.do / idcflare.com / 什么值得买）
 pulse-intel fetch-fulltext --dry-run
 pulse-intel fetch-fulltext --source linuxdo_latest --limit 20
@@ -134,6 +141,16 @@ curl 'http://127.0.0.1:8787/what?topic=oil&hours=24'
 - 结果合并进原有 `tags`（关键词标签去重合并），摘要写入 `llm_summary` 并在 `show` / 导出中列出。
 - 默认只处理「未模型处理且尚无标签」的条目；`--all` 包含已有标签的未处理条目，`--force` 重处理已处理过的条目。
 - 失败不会影响已采集数据，也不会无限重试阻塞；下一轮 `enrich` 会继续处理。
+
+## 机器翻译（可选）
+
+`pulse-intel translate` 调用 MTranServer 的 `POST /translate` 接口，把外语条目的标题与摘要译成中文（默认目标 `zh-Hans`）：
+
+- 配置 `[translate]`：`enabled`、`auto`、`base_url`、`token_env`（默认 `MT_API_TOKEN`，本地未入库的配置也可写 `token`）、`target_lang`、`default_from`、`timeout_secs`、`concurrency`、`max_chars`。
+- 结果写入 `translated_title` / `translated_summary` / `translate_at`，并加入 FTS 索引，因此中文关键词也能搜到英文原文的译文。
+- 默认跳过已经是目标语言的条目与已处理/已失败的条目；`--force` 可重译或重试失败条目，`--from` / `--to` 可临时覆盖语言方向。
+- 启用后 `ingest` / `watch` 在采集结束时自动翻译待处理条目（`auto = true`）；翻译服务不可用不会阻塞采集，也不会丢数据。归档 JSONL 会保留译文。
+- 只支持当前翻译服务已下载的语言方向；缺失方向会记录到 `translate_error`，不影响其它条目。
 
 ## 原文抓取（fetch-fulltext）
 

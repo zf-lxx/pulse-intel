@@ -78,6 +78,24 @@ timeout_secs = 60
 max_input_chars = 800
 max_summary_chars = 80
 
+# 可选：机器翻译（pulse-intel translate / ingest 自动翻译）
+# 把外语条目的标题与摘要译成中文，写入 translated_title / translated_summary；
+# 不阻塞采集，失败只记录错误，不影响已有数据。
+[translate]
+enabled = false
+# ingest / watch 结束后自动翻译待处理条目（仅 enabled=true 时生效）
+auto = true
+# MTranServer 基址（会拼接 /translate）
+base_url = "https://mt.zhufu.de5.net"
+# 令牌优先读环境变量 token_env，其次 MT_API_TOKEN，最后才用本地未入库的 token
+token_env = "MT_API_TOKEN"
+# token = "本地填写，不要提交进仓库"
+target_lang = "zh-Hans"
+default_from = "en"
+timeout_secs = 30
+concurrency = 4
+max_chars = 1500
+
 [fulltext]
 # 可选：无头浏览器可执行文件（blood-browser），用于抓取不支持来源的正文
 # browser_bin = "/data-new/blood-browser-test/blood-browser"

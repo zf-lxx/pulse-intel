@@ -176,6 +176,18 @@ pub struct StoredItem {
     /// 原文抓取时间。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_text_at: Option<DateTime<Utc>>,
+    /// 标题译文（translate 后写入）；未翻译为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translated_title: Option<String>,
+    /// 摘要译文；未翻译为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translated_summary: Option<String>,
+    /// 翻译完成时间；None 表示尚未处理。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate_at: Option<DateTime<Utc>>,
+    /// 最近一次翻译失败原因（运行时信息，不写入归档 JSONL）。
+    #[serde(default, skip)]
+    pub translate_error: Option<String>,
     /// 热库或某个归档文件。不写入归档 JSONL。
     #[serde(default, skip)]
     pub origin: ItemOrigin,

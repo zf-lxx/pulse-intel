@@ -47,6 +47,12 @@ pub struct ArchiveRecord {
     pub full_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_text_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translated_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translated_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate_at: Option<String>,
 }
 
 impl ArchiveRecord {
@@ -69,6 +75,9 @@ impl ArchiveRecord {
             llm_at: it.llm_at.map(|t| t.to_rfc3339()),
             full_text: it.full_text.clone(),
             full_text_at: it.full_text_at.map(|t| t.to_rfc3339()),
+            translated_title: it.translated_title.clone(),
+            translated_summary: it.translated_summary.clone(),
+            translate_at: it.translate_at.map(|t| t.to_rfc3339()),
         }
     }
 
@@ -94,6 +103,10 @@ impl ArchiveRecord {
             llm_at: self.llm_at.as_deref().and_then(crate::timeutil::parse_rfc3339),
             full_text: self.full_text,
             full_text_at: self.full_text_at.as_deref().and_then(crate::timeutil::parse_rfc3339),
+            translated_title: self.translated_title,
+            translated_summary: self.translated_summary,
+            translate_at: self.translate_at.as_deref().and_then(crate::timeutil::parse_rfc3339),
+            translate_error: None,
             origin: ItemOrigin::Archive { file: file.to_string() },
         }
     }

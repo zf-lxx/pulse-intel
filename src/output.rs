@@ -60,6 +60,12 @@ pub struct ItemExport {
     pub full_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full_text_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translated_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translated_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translate_at: Option<String>,
 }
 
 pub fn export_item(it: &StoredItem) -> ItemExport {
@@ -82,6 +88,9 @@ pub fn export_item(it: &StoredItem) -> ItemExport {
         llm_at: it.llm_at.map(|t| t.to_rfc3339()),
         full_text: it.full_text.clone(),
         full_text_at: it.full_text_at.map(|t| t.to_rfc3339()),
+        translated_title: it.translated_title.clone(),
+        translated_summary: it.translated_summary.clone(),
+        translate_at: it.translate_at.map(|t| t.to_rfc3339()),
     }
 }
 
@@ -156,9 +165,21 @@ pub fn format_item_block(index: usize, it: &StoredItem, tz: Tz) -> String {
         "{}. {}  |  {}  #{}{origin}{tags}\n   {}",
         index, when, it.source_name, it.id, it.title
     );
+    if let Some(title) = it.translated_title.as_deref().filter(|x| !x.is_empty()) {
+        if title != it.title {
+            s.push('\n');
+            s.push_str("   译：");
+            s.push_str(&truncate(title, 160));
+        }
+    }
     if let Some(sum) = it.summary.as_deref().filter(|x| !x.is_empty()) {
         s.push('\n');
         s.push_str("   ");
+        s.push_str(&truncate(sum, 160));
+    }
+    if let Some(sum) = it.translated_summary.as_deref().filter(|x| !x.is_empty()) {
+        s.push('\n');
+        s.push_str("   译：");
         s.push_str(&truncate(sum, 160));
     }
     if let Some(sum) = it.llm_summary.as_deref().filter(|x| !x.is_empty()) {
@@ -182,15 +203,20 @@ pub fn format_item_detail(it: &StoredItem, tz: Tz) -> String {
     let tags = if it.tags.is_empty() { "（无）".into() } else { it.tags.join(", ") };
     let llm_summary = it.llm_summary.as_deref().unwrap_or("（未生成）");
     let llm_at = it.llm_at.map(|t| format_local(t, tz)).unwrap_or_else(|| "（未处理）".into());
+    let translated_title = it.translated_title.as_deref().unwrap_or("（未翻译）");
+    let translated_summary = it.translated_summary.as_deref().unwrap_or("（未翻译）");
+    let translate_at = it.translate_at.map(|t| format_local(t, tz)).unwrap_or_else(|| "（未翻译）".into());
+    let translate_error = it.translate_error.as_deref().unwrap_or("（无）");
     let full_text_at = it
         .full_text_at
         .map(|t| format_local(t, tz))
         .unwrap_or_else(|| "（未抓取）".into());
     let full_text = it.full_text.as_deref().unwrap_or("（未抓取原文）");
     format!(
-        "ID:            {}\n标题:          {}\n来源:          {} ({})\n位置:          {}\n语言:          {}\n标签:          {}\n发布时间:      {}\n采集时间:      {}\n模型处理:      {}\n模型摘要:      {}\n原文抓取:      {}\n原文:\n{}\n链接:          {}\n内容哈希:      {}\n摘要:\n{}\n",
+        "ID:            {}\n标题:          {}\n标题译文:      {}\n来源:          {} ({})\n位置:          {}\n语言:          {}\n标签:          {}\n发布时间:      {}\n采集时间:      {}\n翻译时间:      {}\n翻译错误:      {}\n模型处理:      {}\n模型摘要:      {}\n原文抓取:      {}\n原文:\n{}\n链接:          {}\n内容哈希:      {}\n摘要:\n{}\n摘要译文:      {}\n",
         it.id,
         it.title,
+        translated_title,
         it.source_name,
         it.source_id,
         it.origin.human_note().unwrap_or_else(|| "热库".into()),
@@ -198,6 +224,8 @@ pub fn format_item_detail(it: &StoredItem, tz: Tz) -> String {
         tags,
         published,
         ingested,
+        translate_at,
+        translate_error,
         llm_at,
         llm_summary,
         full_text_at,
@@ -205,11 +233,12 @@ pub fn format_item_detail(it: &StoredItem, tz: Tz) -> String {
         it.url,
         it.content_hash,
         it.summary.as_deref().unwrap_or("（无）"),
+        translated_summary,
     )
 }
 
 pub fn items_to_md(items: &[StoredItem], tz: Tz) -> String {
-    let mut s = String::from("| 时间 | 来源 | 标题 | 标签 | 链接 |\n| --- | --- | --- | --- | --- |\n");
+    let mut s = String::from("| 时间 | 来源 | 标题 | 译文 | 标签 | 链接 |\n| --- | --- | --- | --- | --- | --- |\n");
     for it in items {
         let when = it
             .published_at
@@ -217,10 +246,11 @@ pub fn items_to_md(items: &[StoredItem], tz: Tz) -> String {
             .map(|t| format_local_short(t, tz))
             .unwrap_or_else(|| "-".into());
         let title = escape_md(&it.title);
+        let translated = escape_md(it.translated_title.as_deref().unwrap_or(""));
         let src = escape_md(&it.source_name);
         let tags = escape_md(&it.tags.join(", "));
         s.push_str(&format!(
-            "| {when} | {src} | {title} | {tags} | {} |\n",
+            "| {when} | {src} | {title} | {translated} | {tags} | {} |\n",
             it.url
         ));
     }
@@ -228,7 +258,7 @@ pub fn items_to_md(items: &[StoredItem], tz: Tz) -> String {
 }
 
 pub fn items_to_csv(items: &[StoredItem]) -> String {
-    let mut s = String::from("id,published_at,published_at_beijing,ingested_at,ingested_at_beijing,source_id,source_name,language,tags,title,url,summary,content_hash,origin\n");
+    let mut s = String::from("id,published_at,published_at_beijing,ingested_at,ingested_at_beijing,source_id,source_name,language,tags,title,url,summary,content_hash,origin,translated_title,translated_summary\n");
     for it in items {
         let row = export_item(it);
         let cells = [
@@ -246,6 +276,8 @@ pub fn items_to_csv(items: &[StoredItem]) -> String {
             row.summary.unwrap_or_default(),
             row.content_hash,
             row.origin,
+            row.translated_title.unwrap_or_default(),
+            row.translated_summary.unwrap_or_default(),
         ];
         s.push_str(&cells.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(","));
         s.push('\n');

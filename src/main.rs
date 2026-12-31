@@ -279,6 +279,27 @@ enum Command {
         #[arg(long)]
         batch_size: Option<usize>,
     },
+    /// 调用翻译服务把外语条目的标题与摘要译成中文（可选）
+    Translate {
+        /// 只处理指定渠道（id 或显示名，可重复或逗号分隔）
+        #[arg(short, long = "source", alias = "channel")]
+        source: Vec<String>,
+        /// 最多处理多少条
+        #[arg(long)]
+        limit: Option<usize>,
+        /// 重新翻译已翻译过或此前失败的条目
+        #[arg(long)]
+        force: bool,
+        /// 只统计候选，不调用翻译服务写库
+        #[arg(long)]
+        dry_run: bool,
+        /// 覆盖源语言，如 en / ja
+        #[arg(long)]
+        from: Option<String>,
+        /// 覆盖目标语言（默认读取 [translate] target_lang，通常为 zh-Hans）
+        #[arg(long)]
+        to: Option<String>,
+    },
     /// 抓取条目原文正文（目前支持 linux.do / idcflare.com / 什么值得买）
     FetchFulltext {
         /// 只处理指定渠道（id 或显示名，可重复或逗号分隔）
@@ -554,6 +575,33 @@ async fn real_main(cli: Cli) -> Result<()> {
                 );
             }
         }
+        Command::Translate { source, limit, force, dry_run, from, to } => {
+            let channels = resolve_optional_channels(&cfg, &source)?;
+            let mut store = Store::open(&cfg.db_path)?;
+            let opts = pulse_intel::translate::TranslateOptions {
+                sources: channels,
+                limit,
+                force,
+                dry_run,
+                from,
+                to,
+            };
+            let report = pulse_intel::translate::run_translate(&cfg, &mut store, &opts, json).await?;
+            if json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "翻译 {} | 目标 {} | 候选 {} 条 | 更新 {} | 失败 {} | 跳过 {} {}",
+                    report.endpoint,
+                    report.target_lang,
+                    report.candidates,
+                    report.updated,
+                    report.failed,
+                    report.skipped,
+                    if report.dry_run { "（试运行）" } else { "" }
+                );
+            }
+        }
         Command::FetchFulltext { source, limit, force, dry_run } => {
             let channels = resolve_optional_channels(&cfg, &source)?;
             let mut store = Store::open(&cfg.db_path)?;
@@ -786,6 +834,12 @@ fn print_config(cfg: &Config, json: bool) -> Result<()> {
             "llm_key": if cfg.llm.resolved_api_key().is_some() { "已配置（不显示）" } else { "未配置" },
             "llm_batch_size": cfg.llm.batch_size,
             "llm_concurrency": cfg.llm.concurrency,
+            "translate_enabled": cfg.translate.enabled,
+            "translate_auto": cfg.translate.auto,
+            "translate_endpoint": cfg.translate.endpoint(),
+            "translate_target_lang": cfg.translate.resolved_target_lang(),
+            "translate_token": if cfg.translate.resolved_token().is_some() { "已配置（不显示）" } else { "未配置" },
+            "translate_concurrency": cfg.translate.concurrency,
             "db_path": cfg.db_path,
             "concurrency": cfg.concurrency,
             "timeout_secs": cfg.timeout_secs,
@@ -831,6 +885,14 @@ fn print_config(cfg: &Config, json: bool) -> Result<()> {
             if cfg.llm.resolved_model().is_empty() { "（未配置）".into() } else { cfg.llm.resolved_model() },
             cfg.llm.resolved_base_url(),
             if cfg.llm.resolved_api_key().is_some() { "已配置（不显示）" } else { "未配置" }
+        );
+        println!(
+            "翻译:        {}，自动 {}，目标 {}，接口 {}，令牌 {}",
+            if cfg.translate.enabled { "启用" } else { "关闭" },
+            if cfg.translate.auto { "开" } else { "关" },
+            cfg.translate.resolved_target_lang(),
+            cfg.translate.endpoint(),
+            if cfg.translate.resolved_token().is_some() { "已配置（不显示）" } else { "未配置" }
         );
     }
     Ok(())
